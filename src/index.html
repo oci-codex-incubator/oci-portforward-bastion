@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Bastion Bridge</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="renderer.js" defer></script>
+</head>
+<body>
+  <div class="drag" aria-hidden="true"></div>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></div>
+        <div><strong>Bastion Bridge</strong><span>ORACLE CLOUD INFRASTRUCTURE</span></div>
+      </div>
+
+      <section class="cloud" aria-labelledby="cloud-context">
+        <div class="sidebar-heading">
+          <h2 id="cloud-context">Cloud context</h2>
+          <button id="refresh" class="icon-button" type="button" aria-label="Refresh OCI resources" title="Refresh OCI resources">↻</button>
+        </div>
+        <div class="fields">
+          <label>OCI profile<select id="profile"></select></label>
+          <label>Region<select id="region"></select></label>
+          <label>Bastion compartment<select id="bastion-compartment"></select></label>
+          <label>Bastion<select id="bastion"></select></label>
+        </div>
+        <p class="sidebar-note" id="browse-note" role="status" hidden></p>
+      </section>
+
+      <div class="storage" id="storage" role="status"><span class="storage-dot" aria-hidden="true"></span>Settings saved on this Mac</div>
+    </aside>
+
+    <main class="workspace">
+      <header class="page-header">
+        <div><h1>Port forwarding</h1><p>Connect to a private OCI instance from your Mac.</p></div>
+        <fieldset class="protocol-picker">
+          <legend class="sr-only">Tunnel protocol</legend>
+          <div class="segmented">
+            <label><input type="radio" name="protocol" id="ssh" value="ssh" checked><span>SSH <i id="ssh-indicator" aria-hidden="true"></i></span></label>
+            <label><input type="radio" name="protocol" id="rdp" value="rdp"><span>RDP <i id="rdp-indicator" aria-hidden="true"></i></span></label>
+          </div>
+        </fieldset>
+      </header>
+
+      <section class="target panel" aria-labelledby="target-heading">
+        <div class="section-title"><span class="section-icon target-icon" aria-hidden="true"></span><h2 id="target-heading">Target instance</h2></div>
+        <div class="grid-two">
+          <label>Instance compartment<select id="target-compartment"></select></label>
+          <label>Compute instance<select id="instance"></select></label>
+        </div>
+      </section>
+
+      <section class="transport panel" aria-labelledby="transport-heading">
+        <div class="section-title"><span class="section-icon protocol-icon" aria-hidden="true">↔</span><h2 id="transport-heading">Connection</h2></div>
+        <div class="transport-row">
+          <label>VM port<input id="target-port" inputmode="numeric" maxlength="5" spellcheck="false"></label>
+          <label>Local port<input id="local-port" inputmode="numeric" maxlength="5" spellcheck="false" title="Enter 0 to assign an available port automatically"></label>
+          <label id="user-field">SSH user<input id="username" maxlength="64" spellcheck="false" autocomplete="off"></label>
+        </div>
+      </section>
+
+      <section class="session" aria-labelledby="session-heading" data-phase="idle">
+        <div class="session-top">
+          <h2 id="session-heading">Local tunnel</h2>
+          <span class="session-status" id="session-status"><i aria-hidden="true"></i><span id="status-label">Disconnected</span></span>
+        </div>
+        <div class="endpoint" id="endpoint">127.0.0.1<span>:—</span></div>
+        <p id="session-note" role="status">Select a bastion and instance to start.</p>
+        <p id="exchange-note" class="exchange-note" hidden>The bastion connection uses classical key exchange.</p>
+        <div class="session-actions">
+          <button id="connect" class="primary" type="button"><span id="connect-label">Start tunnel</span><span aria-hidden="true">↗</span></button>
+          <button id="copy" class="secondary" type="button" hidden>Copy SSH command</button>
+          <button id="open-rdp" class="secondary" type="button" hidden>Open Remote Desktop</button>
+          <button id="disconnect" class="secondary" type="button" hidden>Disconnect</button>
+        </div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>
