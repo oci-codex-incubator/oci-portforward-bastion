@@ -17,7 +17,7 @@ const transport = {
   username: el('username'),
 };
 const placeholders = {
-  profile: 'Select a profile',
+  profile: 'Select an OCI identity',
   region: 'Select a region',
   bastionCompartment: 'Select a compartment',
   bastion: 'No active bastions',
@@ -150,7 +150,7 @@ async function save() {
   const revision = ++latestSave;
   try {
     await api.save(draft);
-    if (revision === latestSave) el('storage').lastChild.textContent = 'Settings saved on this Mac';
+    if (revision === latestSave) el('storage').lastChild.textContent = 'Settings saved on this device';
   } catch (error) {
     if (revision === latestSave) el('storage').lastChild.textContent = error.message;
   }
@@ -241,10 +241,10 @@ async function refresh() {
   const sequence = ++contextRefresh;
   refreshing = true;
   try {
-    const profiles = await load(['profile'], async () =>
-      (await api.profiles()).map(item => ({ id: item.name, name: item.name, region: item.region })), list => {
+    const profiles = await load(['profile'], () => api.profiles(), list => {
       if (!draft.profile) {
-        const initial = list.find(item => item.id === 'DEFAULT') || list[0];
+        const initial = list.find(item => item.id === 'DEFAULT') || list.find(item => item.region);
+        if (!initial) return;
         draft.profile = initial.id;
         draft.region = initial.region;
         void save();

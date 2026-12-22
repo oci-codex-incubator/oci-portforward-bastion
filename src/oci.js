@@ -1,16 +1,47 @@
 const { execFile } = require('node:child_process');
-const { readFile } = require('node:fs/promises');
+const { X509Certificate } = require('node:crypto');
+const { access, readFile } = require('node:fs/promises');
+const http = require('node:http');
 const { isIP } = require('node:net');
 const { homedir } = require('node:os');
 const path = require('node:path');
 const { promisify } = require('node:util');
 
 const exec = promisify(execFile);
+const INSTANCE_PRINCIPAL = ':instance-principal';
+const isWindows = process.platform === 'win32';
 const regionPattern = /^[a-z0-9]+(?:-[a-z0-9]+)+$/;
 const ocid = (value, type) => typeof value === 'string' &&
   new RegExp('^ocid1\\.' + type + '\\.[a-zA-Z0-9_.-]+$').test(value);
 const nameOrder = (a, b) => a.name.localeCompare(b.name);
-const options = { timeout: 25_000, maxBuffer: 32 * 1024 * 1024 };
+const options = { timeout: 25_000, maxBuffer: 32 * 1024 * 1024, windowsHide: true };
+
+function metadata(resource) {
+  return new Promise((resolve, reject) => {
+    const request = http.get({
+      hostname: '169.254.169.254',
+      path: '/opc/v2/' + resource,
+      headers: { Authorization: 'Bearer Oracle' },
+      agent: false,
+      signal: AbortSignal.timeout(3000),
+    }, response => {
+      if (response.statusCode !== 200) {
+        response.destroy();
+        reject(new Error('OCI instance metadata is unavailable.'));
+        return;
+      }
+      let body = '';
+      response.setEncoding('utf8');
+      response.on('data', chunk => {
+        body += chunk;
+        if (body.length > 32_768) request.destroy(new Error('Unexpected OCI metadata response.'));
+      });
+      response.once('error', reject);
+      response.once('end', () => resolve(body.trim()));
+    });
+    request.once('error', reject);
+  });
+}
 
 function listData(response) {
   // OCI CLI omits "data" when the service returns an empty list.
@@ -44,10 +75,9 @@ function parseProfiles(contents) {
 class Oci {
   constructor() {
     const config = process.env.OCI_CLI_CONFIG_FILE || '~/.oci/config';
-    this.config = config.startsWith('~/') ? path.join(homedir(), config.slice(2)) : path.resolve(config);
-    this.env = {
-      ...process.env,
-      PATH: [process.env.PATH, '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'].filter(Boolean).join(':'),
+    this.config = /^~[/\\]/.test(config) ? path.join(homedir(), config.slice(2)) : path.resolve(config);
+    this.env = isWindows ? process.env : {
+      ...process.env, PATH: [process.env.PATH, '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'].filter(Boolean).join(':'),
     };
   }
 
@@ -64,7 +94,44 @@ class Oci {
     return profiles;
   }
 
+  async identities() {
+    const profiles = await this.profiles().catch(error => {
+      if (/No OCI (CLI config|profiles)/.test(error.message)) return [];
+      throw error;
+    });
+    return [
+      ...profiles.map(({ name, region }) => ({ id: name, name, region })),
+      { id: INSTANCE_PRINCIPAL, name: 'Instance Principal', region: '' },
+    ];
+  }
+
+  async instanceIdentity() {
+    if (!this.instanceMetadata) {
+      this.instanceMetadata = Promise.all([
+        metadata('identity/cert.pem'),
+        metadata('instance/canonicalRegionName'),
+        metadata('instance/compartmentId'),
+      ]).then(([certificate, region, compartment]) => {
+        const subject = new X509Certificate(certificate).subject;
+        const tenancy = subject.match(/(?:^|\n)[^=\n]+=opc-(?:tenant|identity):(ocid1\.tenancy\.[a-zA-Z0-9_.-]+)(?:\n|$)/)?.[1];
+        if (!tenancy || !regionPattern.test(region) || !ocid(compartment, '(?:compartment|tenancy)')) {
+          throw new Error('Incomplete OCI instance identity.');
+        }
+        return { tenancy, region, compartment };
+      }).catch(() => {
+        this.instanceMetadata = null;
+        throw new Error('Instance Principal requires access to OCI instance metadata (IMDSv2). Run the app on an OCI Compute instance.');
+      });
+    }
+    return this.instanceMetadata;
+  }
+
   async context({ profile, region }) {
+    if (profile === INSTANCE_PRINCIPAL) {
+      const identity = await this.instanceIdentity();
+      if (region && !regionPattern.test(region)) throw new Error('Select an OCI region.');
+      return { ...identity, region: region || identity.region, instanceRegion: identity.region, instancePrincipal: true };
+    }
     const selected = (await this.profiles()).find(({ name }) => name === profile);
     if (!selected) throw new Error('Select a profile from your OCI CLI config.');
     const effectiveRegion = region || selected.region;
@@ -72,19 +139,31 @@ class Oci {
     return { ...selected, region: effectiveRegion };
   }
 
+  async executable() {
+    if (!isWindows) return 'oci';
+    for (const entry of (this.env.Path || this.env.PATH || '').split(path.delimiter)) {
+      const directory = entry.replace(/^"(.*)"$/, '$1');
+      if (!path.isAbsolute(directory)) continue;
+      const candidate = path.join(directory, 'oci.exe');
+      if (await access(candidate).then(() => true, () => false)) return candidate;
+    }
+    throw Object.assign(new Error('OCI CLI missing'), { code: 'ENOENT' });
+  }
+
   async run(context, args) {
     const flags = [
-      '--config-file', this.config, '--profile', context.name, '--region', context.region,
+      '--region', context.region,
       '--output', 'json', '--connection-timeout', '8',
       '--read-timeout', '15', '--no-retry',
     ];
-    const auth = process.env.OCI_CLI_AUTH || (context.token ? 'security_token' : '');
+    if (!context.instancePrincipal) flags.push('--config-file', this.config, '--profile', context.name);
+    const auth = context.instancePrincipal ? 'instance_principal' : process.env.OCI_CLI_AUTH || (context.token ? 'security_token' : '');
     if (auth) flags.push('--auth', auth);
     try {
-      const { stdout } = await exec('oci', [...args, ...flags], { ...options, env: this.env });
+      const { stdout } = await exec(await this.executable(), [...args, ...flags], { ...options, env: this.env });
       return stdout.trim() ? JSON.parse(stdout) : {};
     } catch (error) {
-      if (error.code === 'ENOENT') throw new Error('OCI CLI was not found. Install it with Homebrew, then refresh.');
+      if (error.code === 'ENOENT') throw new Error('OCI CLI was not found on PATH. Install it, then reopen the app.');
       if (error.killed) throw new Error('OCI CLI timed out. Check your network and try again.');
       const stderr = error.stderr || '';
       const start = stderr.indexOf('ServiceError:');
@@ -108,8 +187,13 @@ class Oci {
 
   async regions(input) {
     const context = await this.context(input);
-    const result = await this.run(context, ['iam', 'region-subscription', 'list', '--tenancy-id', context.tenancy, '--all']);
-    return listData(result).filter(item => item.status === 'READY').map(item => item['region-name']).sort();
+    const result = await this.run(context, ['iam', 'region-subscription', 'list', '--tenancy-id', context.tenancy, '--all'])
+      .catch(error => {
+        if (context.instancePrincipal && [403, 404].includes(error.status)) return {};
+        throw error;
+      });
+    const regions = listData(result).filter(item => item.status === 'READY').map(item => item['region-name']).sort();
+    return context.instancePrincipal ? [...new Set([context.instanceRegion, ...regions])] : regions;
   }
 
   async compartments(input) {
@@ -117,7 +201,10 @@ class Oci {
     const result = await this.run(context, [
       'iam', 'compartment', 'list', '--compartment-id', context.tenancy, '--all',
       '--compartment-id-in-subtree', 'true', '--access-level', 'ACCESSIBLE',
-    ]);
+    ]).catch(error => {
+      if (context.instancePrincipal && [403, 404].includes(error.status)) return {};
+      throw error;
+    });
     const compartments = listData(result);
     const entries = new Map(compartments.map(item => [item.id, item]));
     function label(item) {
@@ -132,6 +219,8 @@ class Oci {
       return parts.join(' / ');
     }
     return [
+      ...(context.compartment && context.compartment !== context.tenancy && !entries.has(context.compartment)
+        ? [{ id: context.compartment, name: 'This instance’s compartment' }] : []),
       { id: context.tenancy, name: 'Tenancy root' },
       ...compartments.filter(item => item['lifecycle-state'] === 'ACTIVE')
         .map(item => ({ id: item.id, name: label(item) })).sort(nameOrder),

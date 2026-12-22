@@ -5,6 +5,7 @@ const { Oci } = require('./oci');
 const { Tunnel } = require('./tunnel');
 
 const title = 'Bastion Bridge';
+const isMac = process.platform === 'darwin';
 const oci = new Oci();
 const root = app.getPath('userData');
 const settings = path.join(root, 'connection.json');
@@ -101,7 +102,7 @@ handle('app:init', async () => ({
   sessions: Object.fromEntries(protocols.map(protocol => [protocol, tunnels[protocol].state])),
 }));
 handle('app:save', saveDraft);
-handle('oci:profiles', () => oci.profiles());
+handle('oci:profiles', () => oci.identities());
 handle('oci:regions', input => oci.regions(input));
 handle('oci:compartments', input => oci.compartments(input));
 handle('oci:bastions', input => oci.resources(input, 'bastion'));
@@ -132,7 +133,7 @@ function createWindow() {
     height: 785,
     minWidth: 740,
     minHeight: 630,
-    titleBarStyle: 'hiddenInset',
+    ...(isMac ? { titleBarStyle: 'hiddenInset' } : { autoHideMenuBar: true }),
     backgroundColor: '#f6f5ef',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -164,7 +165,7 @@ if (!app.requestSingleInstanceLock()) {
     createWindow();
     app.on('activate', () => { if (!window && !quitting) createWindow(); });
   });
-  app.on('window-all-closed', () => {});
+  app.on('window-all-closed', () => { if (!isMac) app.quit(); });
   app.on('before-quit', event => {
     if (quitReady) return;
     event.preventDefault();

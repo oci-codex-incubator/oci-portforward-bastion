@@ -23,7 +23,7 @@
           <button id="refresh" class="icon-button" type="button" aria-label="Refresh OCI resources" title="Refresh OCI resources">↻</button>
         </div>
         <div class="fields">
-          <label>OCI profile<select id="profile"></select></label>
+          <label>OCI identity<select id="profile"></select></label>
           <label>Region<select id="region"></select></label>
           <label>Bastion compartment<select id="bastion-compartment"></select></label>
           <label>Bastion<select id="bastion"></select></label>
@@ -31,12 +31,12 @@
         <p class="sidebar-note" id="browse-note" role="status" hidden></p>
       </section>
 
-      <div class="storage" id="storage" role="status"><span class="storage-dot" aria-hidden="true"></span>Settings saved on this Mac</div>
+      <div class="storage" id="storage" role="status"><span class="storage-dot" aria-hidden="true"></span>Settings saved on this device</div>
     </aside>
 
     <main class="workspace">
       <header class="page-header">
-        <div><h1>Port forwarding</h1><p>Connect to a private OCI instance from your Mac.</p></div>
+        <div><h1>Port forwarding</h1><p>Connect to a private OCI instance from this device.</p></div>
         <fieldset class="protocol-picker">
           <legend class="sr-only">Tunnel protocol</legend>
           <div class="segmented">

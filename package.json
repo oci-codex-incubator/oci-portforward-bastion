@@ -1,13 +1,14 @@
 {
   "name": "bastion-bridge",
   "productName": "Bastion Bridge",
-  "version": "1.0.2",
-  "description": "A macOS desktop app for OCI Bastion port forwarding",
+  "version": "1.1.0",
+  "description": "A desktop app for OCI Bastion port forwarding",
   "private": true,
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
-    "package:mac": "bash scripts/package-mac.sh"
+    "package:mac": "bash scripts/package-mac.sh",
+    "package:win": "node scripts/package-windows.js"
   },
   "devDependencies": {
     "electron": "44.4.4"

@@ -1,9 +1,16 @@
 const { spawn } = require('node:child_process');
-const { mkdtemp, rm } = require('node:fs/promises');
+const { mkdtemp, rm, writeFile } = require('node:fs/promises');
 const net = require('node:net');
+const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { setTimeout: pause } = require('node:timers/promises');
 const { exec, ocid } = require('./oci');
+
+const isWindows = process.platform === 'win32';
+const openSshPath = isWindows ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'OpenSSH') : '/usr/bin';
+const ssh = path.join(openSshPath, isWindows ? 'ssh.exe' : 'ssh');
+const sshKeygen = path.join(openSshPath, isWindows ? 'ssh-keygen.exe' : 'ssh-keygen');
+const sshMissing = 'OpenSSH Client was not found. Enable the Windows OpenSSH Client optional feature, then retry.';
 
 function port(value, auto = false) {
   const number = /^\d{1,5}$/.test(String(value)) ? Number(value) : -1;
@@ -105,7 +112,7 @@ class Tunnel {
     if (bastion['lifecycle-state'] !== 'ACTIVE') throw new Error('The selected bastion is no longer active.');
     const ttl = Math.min(10_800, Number(bastion['max-session-ttl-in-seconds'] ?? 10_800));
     if (!Number.isInteger(ttl) || ttl <= 0) throw new Error('OCI returned an invalid bastion session limit.');
-    run.directory = await mkdtemp('/tmp/bastion-bridge-');
+    run.directory = await mkdtemp(path.join(isWindows ? tmpdir() : '/tmp', 'bastion-bridge-'));
     const socket = path.join(run.directory, 'ssh.sock');
     this.set('starting', { detail: 'Creating the OCI session…' });
     const requestedAt = Date.now();
@@ -133,9 +140,11 @@ class Tunnel {
     if (run.cancelled) return;
     const remote = destination(session);
     this.set('starting', { detail: 'Opening the local tunnel…' });
-    const knownHosts = this.knownHosts.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
+    const config = isWindows ? path.join(run.directory, 'ssh_config') : '/dev/null';
+    if (isWindows) await writeFile(config, '');
+    const knownHosts = (isWindows ? this.knownHosts.replaceAll('\\', '/') : this.knownHosts.replaceAll('\\', '\\\\')).replaceAll('"', '\\"');
     const args = [
-      '-v', '-F', '/dev/null', '-M', '-S', socket, '-N', '-T', '-i', key, '-p', '22',
+      '-v', '-F', config, ...(isWindows ? [] : ['-M', '-S', socket]), '-N', '-T', '-i', key, '-p', '22',
       '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none',
       '-o', 'PreferredAuthentications=publickey',
       '-o', 'ExitOnForwardFailure=yes', '-o', 'ConnectTimeout=12',
@@ -175,7 +184,11 @@ class Tunnel {
   async createSession(run, privateIP, ttl) {
     async function generateKey(algorithm) {
       const key = path.join(run.directory, algorithm[0]);
-      await exec('/usr/bin/ssh-keygen', ['-q', '-t', ...algorithm, '-C', 'bastion-bridge', '-N', '', '-f', key], { timeout: 12_000 });
+      await exec(sshKeygen, ['-q', '-t', ...algorithm, '-C', 'bastion-bridge', '-N', '', '-f', key],
+        { timeout: 12_000, windowsHide: true }).catch(error => {
+        if (isWindows && error.code === 'ENOENT') throw new Error(sshMissing);
+        throw error;
+      });
       return key;
     }
     const create = key => this.oci.run(run.context, [
@@ -199,26 +212,34 @@ class Tunnel {
   }
 
   async openSsh(run, args, socket, remote) {
-    const child = spawn('/usr/bin/ssh', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    const child = spawn(ssh, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
     run.child = child;
     let stderr = '';
     let exit;
     let ready = false;
+    let authenticated = false;
+    let listening = false;
     child.stderr.on('data', data => {
       stderr = (stderr + data).slice(-4500);
       if (stderr.includes('not using a post-quantum key exchange')) run.classicalKex = true;
+      if (isWindows) {
+        authenticated ||= /Authenticated to |Authentication succeeded \(publickey\)/.test(stderr);
+        listening ||= /new (?:\[)?port listener\b/.test(stderr);
+      }
     });
     run.closed = new Promise(resolve => child.once('close', resolve));
     const ended = error => {
       exit = error;
       if (ready && !run.cancelled) void this.finish(run, 'error', error.message);
     };
-    child.once('error', ended);
+    child.once('error', error => ended(isWindows && error.code === 'ENOENT' ? new Error(sshMissing) : error));
     child.once('close', code => ended(sshFailure(stderr, code)));
     const deadline = Date.now() + 18_000;
     while (!run.cancelled && !exit && Date.now() < deadline) {
-      const check = await exec('/usr/bin/ssh', ['-F', '/dev/null', '-S', socket, '-O', 'check', remote], { timeout: 1000 })
-        .then(() => true, () => false);
+      // Win32-OpenSSH does not support ControlMaster. Its listener message is emitted after bind succeeds.
+      const check = isWindows ? authenticated && listening
+        : await exec(ssh, ['-F', '/dev/null', '-S', socket, '-O', 'check', remote], { timeout: 1000 })
+          .then(() => true, () => false);
       if (check && !exit && !run.cancelled) {
         ready = true;
         return;
